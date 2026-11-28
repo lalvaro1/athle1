@@ -471,15 +471,22 @@ function runAthleSyncForDate(isoDate, sharedIndex) {
   Logger.log('Sync athle → R2 — date %s, club %s', isoDate, clubName);
 
   var listPayload = athleGetCompetitionsForDate(isoDate, clubName, youth);
-  var merge = athleMergeCompetitionsIntoIndex(index, listPayload.competitions, isoDate);
+  // Multi-jours : chaque entrée peut cibler un eventDate différent (j1/j2).
+  var mergeAdded = 0;
+  for (var mi = 0; mi < (listPayload.competitions || []).length; mi++) {
+    var mergeComp = listPayload.competitions[mi];
+    var mergeDate = mergeComp.eventDate || isoDate;
+    var oneMerge = athleMergeCompetitionsIntoIndex(index, [mergeComp], mergeDate);
+    mergeAdded += oneMerge.added || 0;
+  }
   Logger.log(
     'Liste jour : %s compétition(s), %s nouvelle(s) → index total %s',
     listPayload.count,
-    merge.added,
+    mergeAdded,
     index.count,
   );
 
-  if (ownsIndex && merge.added > 0) {
+  if (ownsIndex && mergeAdded > 0) {
     athleSaveCompetitionsIndex(index);
   } else if (ownsIndex) {
     Logger.log('Index competitions.json inchangé (aucune nouvelle compétition).');
@@ -490,22 +497,18 @@ function runAthleSyncForDate(isoDate, sharedIndex) {
   for (var i = 0; i < listPayload.competitions.length; i++) {
     var comp = listPayload.competitions[i];
     var key = comp.key || athleCompetitionKey(comp);
-    // Réinjecte liveId / scheduleUrl déjà connus (la liste « résultats » ne les porte plus).
+    var eventDate = comp.eventDate || isoDate;
+    // Réinjecte liveId / scheduleUrl déjà connus (même fiche, même journée).
     for (var ix = 0; ix < (index.competitions || []).length; ix++) {
       var prev = index.competitions[ix];
       if (!prev) continue;
       var prevKey = prev.key || athleCompetitionKey(prev);
-      if (
-        prevKey !== key &&
-        String(prev.ficheId || '') !== String(comp.ficheId || '') &&
-        String(prev.resultsId || '') !== String(comp.resultsId || '')
-      ) {
-        continue;
-      }
+      if (prevKey !== key) continue;
       if (!comp.liveId && prev.liveId) comp.liveId = prev.liveId;
       if (!comp.liveUrl && prev.liveUrl) comp.liveUrl = prev.liveUrl;
       if (!comp.scheduleUrl && prev.scheduleUrl) comp.scheduleUrl = prev.scheduleUrl;
       if (!comp.ficheUrl && prev.ficheUrl) comp.ficheUrl = prev.ficheUrl;
+      if (!comp.liveDate && prev.liveDate) comp.liveDate = prev.liveDate;
       break;
     }
     var detailSourceId = null;
@@ -517,7 +520,7 @@ function runAthleSyncForDate(isoDate, sharedIndex) {
           comp.resultsId,
           clubName,
           comp.club,
-          isoDate,
+          eventDate,
         );
         detailSourceId = comp.resultsId;
         // Résultats publiés mais tableau club encore vide / format inattendu :
@@ -533,7 +536,7 @@ function runAthleSyncForDate(isoDate, sharedIndex) {
             comp.liveId,
             clubName,
             comp.club,
-            comp.liveDate || athleIsoToLiveDate(isoDate),
+            comp.liveDate || athleIsoToLiveDate(eventDate),
           );
           detailSourceId = 'live-' + comp.liveId;
         }
@@ -552,7 +555,7 @@ function runAthleSyncForDate(isoDate, sharedIndex) {
           comp.liveId,
           clubName,
           comp.club,
-          comp.liveDate || athleIsoToLiveDate(isoDate),
+          comp.liveDate || athleIsoToLiveDate(eventDate),
         );
         detailSourceId = 'live-' + comp.liveId;
       } else {
@@ -577,9 +580,9 @@ function runAthleSyncForDate(isoDate, sharedIndex) {
       var baseName = athleSanitizeObjectFilename(
         comp.calendarLabel || comp.resultsTitle || detailSourceId,
       );
-      var fileName = isoDate + '_' + baseName + '.json';
+      var fileName = eventDate + '_' + baseName + '.json';
       if (usedNames[fileName]) {
-        fileName = isoDate + '_' + baseName + '_' + detailSourceId + '.json';
+        fileName = eventDate + '_' + baseName + '_' + detailSourceId + '.json';
       }
       usedNames[fileName] = true;
       detail.storage = {

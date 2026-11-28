@@ -264,6 +264,26 @@ function athleMultiDayInfo(isoDate, dateLabel, refYear) {
   };
 }
 
+/**
+ * Toutes les dates ISO d’une plage calendrier multi-jours.
+ * @return {string[]|null}
+ */
+function athleExpandMultiDayIsoDates(dateLabel, refYear) {
+  var parsed = athleParseFrenchDateLabel(dateLabel, refYear);
+  if (!parsed || parsed.dayStart === parsed.dayEnd) return null;
+  var out = [];
+  for (var d = parsed.dayStart; d <= parsed.dayEnd; d++) {
+    out.push(
+      String(parsed.year) +
+        '-' +
+        ('0' + parsed.month).slice(-2) +
+        '-' +
+        ('0' + d).slice(-2),
+    );
+  }
+  return out.length ? out : null;
+}
+
 function athleLabelWithJournee(label, dayIndex) {
   var base = String(label || '')
     .replace(/\s*[—–-]\s*journée\s+\d+\s*$/i, '')
@@ -896,40 +916,45 @@ function athleGetCompetitionsForDate(isoDate, clubName, youthCategories) {
   var upcomingWithoutResults = 0;
   for (var i = 0; i < candidates.length; i++) {
     var comp = candidates[i];
-    var dayInfo = athleMultiDayInfo(isoDate, comp.dateLabel, refYear);
-    var dayIndex = dayInfo ? dayInfo.dayIndex : null;
-    var dayCount = dayInfo ? dayInfo.dayCount : null;
-    var liveDate = dayInfo ? dayInfo.liveDate : athleIsoToLiveDate(isoDate);
-    var labeled = athleLabelWithJournee(comp.label, dayIndex);
+    // Multi-jours : le calendrier du 2e jour n’affiche souvent plus la ligne « 28-29 ».
+    // Dès qu’on voit la plage, on émet toutes les journées (eventDate distinct).
+    var spanDates = athleExpandMultiDayIsoDates(comp.dateLabel, refYear);
+    var targetDates = spanDates && spanDates.length ? spanDates : [isoDate];
 
     if (comp.resultsId) {
       athleMaybeSleep();
       var found = athleFindClubInCompetition(comp.resultsId, clubName);
       if (!found) continue;
-      var resultsComp = {
-        resultsId: comp.resultsId,
-        ficheId: comp.ficheId,
-        dayIndex: dayIndex,
-      };
-      competitions.push({
-        key: athleCompetitionKey(resultsComp),
-        resultsId: comp.resultsId,
-        ficheId: comp.ficheId,
-        hasResults: true,
-        upcoming: false,
-        dayIndex: dayIndex,
-        dayCount: dayCount,
-        liveDate: liveDate,
-        calendarDateLabel: comp.dateLabel,
-        calendarLabel: labeled,
-        place: comp.place,
-        department: comp.department,
-        ligue: comp.ligue,
-        type: comp.type,
-        level: comp.level,
-        resultsTitle: found.resultsTitle,
-        club: found.club,
-      });
+      for (var rd = 0; rd < targetDates.length; rd++) {
+        var rEventDate = targetDates[rd];
+        var rDayInfo = athleMultiDayInfo(rEventDate, comp.dateLabel, refYear);
+        var rDayIndex = rDayInfo ? rDayInfo.dayIndex : null;
+        var rKeyComp = {
+          resultsId: comp.resultsId,
+          ficheId: comp.ficheId,
+          dayIndex: rDayIndex,
+        };
+        competitions.push({
+          key: athleCompetitionKey(rKeyComp),
+          resultsId: comp.resultsId,
+          ficheId: comp.ficheId,
+          hasResults: true,
+          upcoming: false,
+          eventDate: rEventDate,
+          dayIndex: rDayIndex,
+          dayCount: rDayInfo ? rDayInfo.dayCount : null,
+          liveDate: rDayInfo ? rDayInfo.liveDate : athleIsoToLiveDate(rEventDate),
+          calendarDateLabel: comp.dateLabel,
+          calendarLabel: athleLabelWithJournee(comp.label, rDayIndex),
+          place: comp.place,
+          department: comp.department,
+          ligue: comp.ligue,
+          type: comp.type,
+          level: comp.level,
+          resultsTitle: found.resultsTitle,
+          club: found.club,
+        });
+      }
       continue;
     }
 
@@ -947,41 +972,47 @@ function athleGetCompetitionsForDate(isoDate, clubName, youthCategories) {
         ficheErr.message || ficheErr,
       );
     }
-    var upcomingComp = {
-      resultsId: null,
-      ficheId: comp.ficheId,
-      dayIndex: dayIndex,
-    };
-    competitions.push({
-      key: athleCompetitionKey(upcomingComp),
-      resultsId: null,
-      ficheId: comp.ficheId,
-      hasResults: false,
-      upcoming: true,
-      dayIndex: dayIndex,
-      dayCount: dayCount,
-      liveDate: liveDate,
-      calendarDateLabel: comp.dateLabel,
-      calendarLabel: labeled,
-      place: comp.place,
-      department: comp.department,
-      ligue: comp.ligue,
-      type: comp.type,
-      level: comp.level,
-      resultsTitle: null,
-      club: {
-        id: String((ATHLE_CONFIG && ATHLE_CONFIG.CLUB_ID) || ''),
-        name: String((ATHLE_CONFIG && ATHLE_CONFIG.CLUB_NAME) || clubName || ''),
-      },
-      ficheUrl:
-        (ficheMeta && ficheMeta.ficheUrl) ||
-        (comp.fichePath ? ATHLE_SITE + comp.fichePath : null) ||
-        (comp.ficheId ? ATHLE_SITE + '/competitions/' + comp.ficheId : null),
-      scheduleUrl: (ficheMeta && ficheMeta.scheduleUrl) || null,
-      liveUrl: (ficheMeta && ficheMeta.liveUrl) || null,
-      liveId: (ficheMeta && ficheMeta.liveId) || null,
-      notes: (ficheMeta && ficheMeta.notes) || null,
-    });
+    for (var ud = 0; ud < targetDates.length; ud++) {
+      var uEventDate = targetDates[ud];
+      var uDayInfo = athleMultiDayInfo(uEventDate, comp.dateLabel, refYear);
+      var uDayIndex = uDayInfo ? uDayInfo.dayIndex : null;
+      var uKeyComp = {
+        resultsId: null,
+        ficheId: comp.ficheId,
+        dayIndex: uDayIndex,
+      };
+      competitions.push({
+        key: athleCompetitionKey(uKeyComp),
+        resultsId: null,
+        ficheId: comp.ficheId,
+        hasResults: false,
+        upcoming: true,
+        eventDate: uEventDate,
+        dayIndex: uDayIndex,
+        dayCount: uDayInfo ? uDayInfo.dayCount : null,
+        liveDate: uDayInfo ? uDayInfo.liveDate : athleIsoToLiveDate(uEventDate),
+        calendarDateLabel: comp.dateLabel,
+        calendarLabel: athleLabelWithJournee(comp.label, uDayIndex),
+        place: comp.place,
+        department: comp.department,
+        ligue: comp.ligue,
+        type: comp.type,
+        level: comp.level,
+        resultsTitle: null,
+        club: {
+          id: String((ATHLE_CONFIG && ATHLE_CONFIG.CLUB_ID) || ''),
+          name: String((ATHLE_CONFIG && ATHLE_CONFIG.CLUB_NAME) || clubName || ''),
+        },
+        ficheUrl:
+          (ficheMeta && ficheMeta.ficheUrl) ||
+          (comp.fichePath ? ATHLE_SITE + comp.fichePath : null) ||
+          (comp.ficheId ? ATHLE_SITE + '/competitions/' + comp.ficheId : null),
+        scheduleUrl: (ficheMeta && ficheMeta.scheduleUrl) || null,
+        liveUrl: (ficheMeta && ficheMeta.liveUrl) || null,
+        liveId: (ficheMeta && ficheMeta.liveId) || null,
+        notes: (ficheMeta && ficheMeta.notes) || null,
+      });
+    }
   }
 
   return {
