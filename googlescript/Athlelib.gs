@@ -26,6 +26,28 @@ function athleFetchHtml(url) {
   return text;
 }
 
+/** Fetch tolérant (null si HTTP erreur / page vide) — pour le Live AJAX fragile. */
+function athleFetchHtmlSoft(url) {
+  var response = UrlFetchApp.fetch(url, {
+    muteHttpExceptions: true,
+    headers: {
+      'User-Agent': ATHLE_UA,
+      Accept: 'text/html,application/xhtml+xml,*/*;q=0.8',
+      'Accept-Language': 'fr-FR,fr;q=0.9',
+      'X-Requested-With': 'XMLHttpRequest',
+      Referer: ATHLE_SITE + '/direct/',
+    },
+  });
+  var code = response.getResponseCode();
+  if (code >= 400) return null;
+  var text = response.getContentText('UTF-8');
+  if (!text || text.length < 200) return null;
+  if (/Erreur d['’]ex[ée]cution/i.test(text) && text.indexOf('frmepreuve=') === -1) {
+    return null;
+  }
+  return text;
+}
+
 function athleStripHtml(s) {
   return String(s)
     .replace(/<br\s*\/?>/gi, ' ')
@@ -178,15 +200,39 @@ function athleParseLiveMetaFromFicheHtml(html) {
   };
 }
 
+/**
+ * URL AJAX du tableau Live.
+ * Ne pas encoder les `/` de la date (`28/11/2026`) : `%2F` fait planter athle.fr.
+ */
 function athleBuildDirectAjaxUrl(liveId, liveDate) {
+  var datePart = String(liveDate || '').replace(/\s+/g, '');
   return (
     ATHLE_SITE +
     '/ajax/direct.aspx?mode=0&competition=' +
     encodeURIComponent(String(liveId)) +
     '&competition2=&date=' +
-    encodeURIComponent(String(liveDate || '')) +
+    datePart +
     '&frmepreuve=&tri=0&display=0&reactions=0'
   );
+}
+
+/**
+ * Récupère le HTML du tableau Live (essaie date ciblée puis sans filtre).
+ * @return {{html:string, liveDateUsed:string|null}|null}
+ */
+function athleFetchLiveTimetableHtml(liveId, liveDate) {
+  var candidates = [];
+  if (liveDate) candidates.push(String(liveDate));
+  candidates.push('');
+  for (var i = 0; i < candidates.length; i++) {
+    var url = athleBuildDirectAjaxUrl(liveId, candidates[i]);
+    var html = athleFetchHtmlSoft(url);
+    if (html && /frmepreuve=/i.test(html)) {
+      return { html: html, liveDateUsed: candidates[i] || null };
+    }
+    Logger.log('  Live ajax KO (%s) — %s', candidates[i] || 'sans date', url);
+  }
+  return null;
 }
 
 /** `2026-11-28` → `28/11/2026` (paramètre date du Live athle.fr). */
@@ -234,6 +280,52 @@ function athleParticipantMatchesIsoDate(dateLabel, isoDate) {
   var parts = String(isoDate).split('-');
   if (parts.length !== 3) return true;
   return Number(m[1]) === Number(parts[2]) && Number(m[2]) === Number(parts[1]);
+}
+
+/**
+ * La page Direct d’une épreuve correspond-elle à `liveDate` (`28/11/2026`) ?
+ * Utile quand l’AJAX Live ignore le filtre date.
+ */
+function athleDirectEpreuveMatchesLiveDate(html, liveDate) {
+  if (!liveDate) return true;
+  var m = String(liveDate).match(/^(\d{1,2})\/(\d{1,2})\/(\d{4})$/);
+  if (!m) return true;
+  var day = Number(m[1]);
+  var month = Number(m[2]);
+  var monthNames = [
+    '',
+    'janvier',
+    'fevrier',
+    'mars',
+    'avril',
+    'mai',
+    'juin',
+    'juillet',
+    'aout',
+    'septembre',
+    'octobre',
+    'novembre',
+    'decembre',
+  ];
+  var hay = athleRemoveAccents(String(html || '')).toLowerCase();
+  var name = monthNames[month];
+  if (name && new RegExp('\\b' + day + '\\s+' + name + '\\b').test(hay)) return true;
+  if (
+    new RegExp(
+      '\\b' + day + '\\s*[\\/.-]\\s*0?' + month + '\\s*[\\/.-]\\s*(?:\\d{2})?' + String(m[3]).slice(-2),
+    ).test(hay)
+  ) {
+    return true;
+  }
+  // En-tête type « 28/11/26 »
+  if (
+    new RegExp('\\b' + day + '\\s*[\\/.-]\\s*0?' + month + '\\s*[\\/.-]\\s*' + String(m[3]).slice(-2) + '\\b').test(
+      hay,
+    )
+  ) {
+    return true;
+  }
+  return false;
 }
 
 /**
@@ -384,13 +476,38 @@ function athleGetClubEpreuvesFromLive(liveId, clubName, knownClub, liveDate) {
         };
   var queryName = club.name || clubName;
 
-  var timetableHtml = athleFetchHtml(athleBuildDirectAjaxUrl(id, liveDate));
+  var fetched = athleFetchLiveTimetableHtml(id, liveDate);
+  if (!fetched) {
+    Logger.log(
+      'Live ajax indisponible pour competition=%s (date=%s) — planning Live reporté',
+      id,
+      liveDate || '—',
+    );
+    return {
+      fetchedAt: new Date().toISOString(),
+      competitionId: id,
+      liveId: id,
+      liveDate: liveDate || null,
+      title: null,
+      club: club,
+      sourceUrl: ATHLE_SITE + '/direct/' + id,
+      source: 'live',
+      warning: 'live-ajax-unavailable',
+      count: 0,
+      participantRows: 0,
+      epreuves: [],
+    };
+  }
+  var timetableHtml = fetched.html;
   var events = athleParseLiveTimetableHtml(timetableHtml);
+  // Si le filtre date a échoué côté serveur, on a peut‑être toute la compétition :
+  // on filtrera plus bas via les en-têtes d’épreuve quand liveDate est demandé.
   if (!events.length) {
     return {
       fetchedAt: new Date().toISOString(),
       competitionId: id,
       liveId: id,
+      liveDate: liveDate || null,
       title: null,
       club: club,
       sourceUrl: ATHLE_SITE + '/direct/' + id,
@@ -425,6 +542,14 @@ function athleGetClubEpreuvesFromLive(liveId, clubName, knownClub, liveDate) {
       var resp = responses[j];
       if (!resp || resp.getResponseCode() >= 400) continue;
       var htmlPage = resp.getContentText('UTF-8');
+      // Si l’AJAX n’a pas honoré le filtre date, écarter les épreuves de l’autre journée.
+      if (
+        liveDate &&
+        !fetched.liveDateUsed &&
+        !athleDirectEpreuveMatchesLiveDate(htmlPage, liveDate)
+      ) {
+        continue;
+      }
       var athletes =
         Number(ev.mode) === 2
           ? athleParseDirectOfficialResultsClubAthletes(htmlPage, queryName)
