@@ -60,10 +60,11 @@ Pour le Critérium de demain (start-lists Live + PDF horaires) :
 Pour chaque date :
 
 1. Lit le calendrier athle.fr (jeunes + club local).
-2. **Résultats publiés** → détail club (épreuves, horaires, athlètes) → `data/YYYY-MM-DD_….json`.
-3. **À venir** → méta fiche (URL, PDF horaires, lien Live) dans `competitions.json`.
-4. Si des **start-lists Live** existent → même format de planning club que pour les résultats (source `live-startlists`).
-5. Met à jour **`data/competitions.json`** (index lu par le front).
+2. **Multi-jours** (ex. « 28-29 novembre ») → 2 entrées distinctes « … — journée 1/2 », clés `…:j1` / `…:j2`, Live filtré par jour.
+3. **Résultats publiés** → détail club (épreuves, horaires, athlètes) → `data/YYYY-MM-DD_….json`.
+4. **À venir** → méta fiche (URL, PDF horaires, lien Live) dans `competitions.json`.
+5. Si des **start-lists / résultats Live** existent → planning club (sources `live-startlists` / `live-results`).
+6. Met à jour **`data/competitions.json`** (index lu par le front).
 
 ## Logs
 

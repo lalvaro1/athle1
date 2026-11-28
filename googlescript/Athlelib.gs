@@ -178,13 +178,62 @@ function athleParseLiveMetaFromFicheHtml(html) {
   };
 }
 
-function athleBuildDirectAjaxUrl(liveId) {
+function athleBuildDirectAjaxUrl(liveId, liveDate) {
   return (
     ATHLE_SITE +
     '/ajax/direct.aspx?mode=0&competition=' +
     encodeURIComponent(String(liveId)) +
-    '&competition2=&date=&frmepreuve=&tri=0&display=0&reactions=0'
+    '&competition2=&date=' +
+    encodeURIComponent(String(liveDate || '')) +
+    '&frmepreuve=&tri=0&display=0&reactions=0'
   );
+}
+
+/** `2026-11-28` → `28/11/2026` (paramètre date du Live athle.fr). */
+function athleIsoToLiveDate(isoDate) {
+  var parts = String(isoDate || '').split('-');
+  if (parts.length !== 3) return '';
+  return parts[2] + '/' + parts[1] + '/' + parts[0];
+}
+
+/**
+ * Si le calendrier indique une plage (ex. « 28-29 novembre »),
+ * renvoie l’index de journée pour `isoDate` (1, 2, …).
+ * @return {{dayIndex:number, dayCount:number, liveDate:string}|null}
+ */
+function athleMultiDayInfo(isoDate, dateLabel, refYear) {
+  var parsed = athleParseFrenchDateLabel(dateLabel, refYear);
+  if (!parsed || parsed.dayStart === parsed.dayEnd) return null;
+  var parts = String(isoDate || '').split('-');
+  if (parts.length !== 3) return null;
+  var ty = Number(parts[0]);
+  var tm = Number(parts[1]);
+  var td = Number(parts[2]);
+  if (parsed.year !== ty || parsed.month !== tm) return null;
+  if (td < parsed.dayStart || td > parsed.dayEnd) return null;
+  return {
+    dayIndex: td - parsed.dayStart + 1,
+    dayCount: parsed.dayEnd - parsed.dayStart + 1,
+    liveDate: athleIsoToLiveDate(isoDate),
+  };
+}
+
+function athleLabelWithJournee(label, dayIndex) {
+  var base = String(label || '')
+    .replace(/\s*[—–-]\s*journée\s+\d+\s*$/i, '')
+    .trim();
+  if (!dayIndex) return base;
+  return base + ' — journée ' + dayIndex;
+}
+
+/** Date participant athle (« 28/11 ») ↔ jour ISO. */
+function athleParticipantMatchesIsoDate(dateLabel, isoDate) {
+  if (!dateLabel || !isoDate) return true;
+  var m = String(dateLabel).match(/(\d{1,2})\s*[\/.\-]\s*(\d{1,2})/);
+  if (!m) return true;
+  var parts = String(isoDate).split('-');
+  if (parts.length !== 3) return true;
+  return Number(m[1]) === Number(parts[2]) && Number(m[2]) === Number(parts[1]);
 }
 
 /**
@@ -320,9 +369,10 @@ function athleParseDirectOfficialResultsClubAthletes(html, clubName) {
 
 /**
  * Planning club depuis le Live (start-lists + résultats « Officiel »).
+ * @param {string=} liveDate filtre journée Live `JJ/MM/AAAA` (compétitions multi-jours)
  * @return {Object} même forme que athleGetClubEpreuvesInCompetition
  */
-function athleGetClubEpreuvesFromLive(liveId, clubName, knownClub) {
+function athleGetClubEpreuvesFromLive(liveId, clubName, knownClub, liveDate) {
   var id = String(liveId || '').trim();
   if (!id) throw new Error('liveId manquant');
   var club =
@@ -334,7 +384,7 @@ function athleGetClubEpreuvesFromLive(liveId, clubName, knownClub) {
         };
   var queryName = club.name || clubName;
 
-  var timetableHtml = athleFetchHtml(athleBuildDirectAjaxUrl(id));
+  var timetableHtml = athleFetchHtml(athleBuildDirectAjaxUrl(id, liveDate));
   var events = athleParseLiveTimetableHtml(timetableHtml);
   if (!events.length) {
     return {
@@ -445,6 +495,7 @@ function athleGetClubEpreuvesFromLive(liveId, clubName, knownClub) {
     fetchedAt: new Date().toISOString(),
     competitionId: id,
     liveId: id,
+    liveDate: liveDate || null,
     title: null,
     club: club,
     sourceUrl: ATHLE_SITE + '/direct/' + id,
@@ -467,9 +518,9 @@ function athleParseScheduleUrlFromFicheHtml(html) {
     var label = athleStripHtml(m[2] || '').toLowerCase();
     var hrefLow = href.toLowerCase();
     if (!href || href.indexOf('javascript:') === 0 || href === '#') continue;
-    // Liens chrome du site (nav / footer), pas les horaires de la compétition.
+    // Liens chrome / Live (le Live a sa propre méta liveUrl).
     if (
-      /programme-i-run-clean|trombinoscope|charte-informatique|index-egalite|calendrier_20\d{2}/i.test(
+      /programme-i-run-clean|trombinoscope|charte-informatique|index-egalite|calendrier_20\d{2}|\/direct\//i.test(
         hrefLow,
       )
     ) {
@@ -514,11 +565,19 @@ function athleAbsoluteUrl(href) {
   return ATHLE_SITE + '/' + value;
 }
 
-/** Clé stable d’index : résultats si dispo, sinon fiche calendrier. */
+/** Clé stable d’index : résultats si dispo, sinon fiche ; suffixe `:jN` si multi-jours. */
 function athleCompetitionKey(comp) {
-  if (comp && comp.resultsId) return String(comp.resultsId);
-  if (comp && comp.ficheId) return 'fiche:' + String(comp.ficheId);
-  return '';
+  var base = '';
+  if (comp && comp.resultsId && String(comp.resultsId).indexOf('fiche:') !== 0) {
+    base = String(comp.resultsId);
+  } else if (comp && comp.ficheId) {
+    base = 'fiche:' + String(comp.ficheId);
+  } else if (comp && comp.resultsId) {
+    base = String(comp.resultsId);
+  }
+  if (!base) return '';
+  if (comp.dayIndex) return base + ':j' + comp.dayIndex;
+  return base;
 }
 
 /**
@@ -712,18 +771,32 @@ function athleGetCompetitionsForDate(isoDate, clubName, youthCategories) {
   var upcomingWithoutResults = 0;
   for (var i = 0; i < candidates.length; i++) {
     var comp = candidates[i];
+    var dayInfo = athleMultiDayInfo(isoDate, comp.dateLabel, refYear);
+    var dayIndex = dayInfo ? dayInfo.dayIndex : null;
+    var dayCount = dayInfo ? dayInfo.dayCount : null;
+    var liveDate = dayInfo ? dayInfo.liveDate : athleIsoToLiveDate(isoDate);
+    var labeled = athleLabelWithJournee(comp.label, dayIndex);
+
     if (comp.resultsId) {
       athleMaybeSleep();
       var found = athleFindClubInCompetition(comp.resultsId, clubName);
       if (!found) continue;
+      var resultsComp = {
+        resultsId: comp.resultsId,
+        ficheId: comp.ficheId,
+        dayIndex: dayIndex,
+      };
       competitions.push({
-        key: athleCompetitionKey(comp),
+        key: athleCompetitionKey(resultsComp),
         resultsId: comp.resultsId,
         ficheId: comp.ficheId,
         hasResults: true,
         upcoming: false,
+        dayIndex: dayIndex,
+        dayCount: dayCount,
+        liveDate: liveDate,
         calendarDateLabel: comp.dateLabel,
-        calendarLabel: comp.label,
+        calendarLabel: labeled,
         place: comp.place,
         department: comp.department,
         ligue: comp.ligue,
@@ -749,14 +822,22 @@ function athleGetCompetitionsForDate(isoDate, clubName, youthCategories) {
         ficheErr.message || ficheErr,
       );
     }
+    var upcomingComp = {
+      resultsId: null,
+      ficheId: comp.ficheId,
+      dayIndex: dayIndex,
+    };
     competitions.push({
-      key: athleCompetitionKey(comp),
+      key: athleCompetitionKey(upcomingComp),
       resultsId: null,
       ficheId: comp.ficheId,
       hasResults: false,
       upcoming: true,
+      dayIndex: dayIndex,
+      dayCount: dayCount,
+      liveDate: liveDate,
       calendarDateLabel: comp.dateLabel,
-      calendarLabel: comp.label,
+      calendarLabel: labeled,
       place: comp.place,
       department: comp.department,
       ligue: comp.ligue,
@@ -939,8 +1020,9 @@ function athlePreferEpreuveDisplayName(candidates) {
  * @param {string} competitionId frmcompetition
  * @param {string} clubNameOrId
  * @param {{id:string,name:string}=} knownClub optionnel (évite une recherche)
+ * @param {string=} isoDate si multi-jours, ne garde que les perfs de ce jour
  */
-function athleGetClubEpreuvesInCompetition(competitionId, clubNameOrId, knownClub) {
+function athleGetClubEpreuvesInCompetition(competitionId, clubNameOrId, knownClub, isoDate) {
   var compId = String(competitionId).trim();
   var club;
   if (knownClub && knownClub.id) {
@@ -961,8 +1043,13 @@ function athleGetClubEpreuvesInCompetition(competitionId, clubNameOrId, knownClu
 
   var byEpreuve = {};
   var skippedOtherCategories = 0;
+  var skippedOtherDays = 0;
   for (var r = 0; r < participantRows.length; r++) {
     var row = participantRows[r];
+    if (isoDate && !athleParticipantMatchesIsoDate(row.date, isoDate)) {
+      skippedOtherDays += 1;
+      continue;
+    }
     // Compétitions multi-niveaux : ne garder que U14/U16 (YOUTH_CATEGORIES).
     if (!athleIsAllowedYouthAthleteCategory(row.category)) {
       skippedOtherCategories += 1;
@@ -999,6 +1086,14 @@ function athleGetClubEpreuvesInCompetition(competitionId, clubNameOrId, knownClu
       compId,
       skippedOtherCategories,
       (athleAllowedYouthCategories() || []).join('/'),
+    );
+  }
+  if (skippedOtherDays) {
+    Logger.log(
+      'Compétition %s — %s participant(s) hors journée %s ignoré(s)',
+      compId,
+      skippedOtherDays,
+      isoDate,
     );
   }
 

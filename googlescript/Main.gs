@@ -513,7 +513,12 @@ function runAthleSyncForDate(isoDate, sharedIndex) {
     try {
       if (comp.hasResults && comp.resultsId) {
         athleMaybeSleep();
-        detail = athleGetClubEpreuvesInCompetition(comp.resultsId, clubName, comp.club);
+        detail = athleGetClubEpreuvesInCompetition(
+          comp.resultsId,
+          clubName,
+          comp.club,
+          isoDate,
+        );
         detailSourceId = comp.resultsId;
         // Résultats publiés mais tableau club encore vide / format inattendu :
         // retomber sur les start-lists Live plutôt qu’écraser un planning utile.
@@ -524,20 +529,31 @@ function runAthleSyncForDate(isoDate, sharedIndex) {
             comp.liveId,
           );
           athleMaybeSleep();
-          detail = athleGetClubEpreuvesFromLive(comp.liveId, clubName, comp.club);
+          detail = athleGetClubEpreuvesFromLive(
+            comp.liveId,
+            clubName,
+            comp.club,
+            comp.liveDate || athleIsoToLiveDate(isoDate),
+          );
           detailSourceId = 'live-' + comp.liveId;
         }
       } else if (comp.liveId) {
         // Start-lists Live disponibles avant les résultats officiels.
         Logger.log(
-          '  · à venir %s — %s (live %s%s)',
+          '  · à venir %s — %s (live %s%s%s)',
           key,
           comp.calendarLabel || '?',
           comp.liveId,
+          comp.liveDate ? ', ' + comp.liveDate : '',
           comp.scheduleUrl ? ', PDF OK' : '',
         );
         athleMaybeSleep();
-        detail = athleGetClubEpreuvesFromLive(comp.liveId, clubName, comp.club);
+        detail = athleGetClubEpreuvesFromLive(
+          comp.liveId,
+          clubName,
+          comp.club,
+          comp.liveDate || athleIsoToLiveDate(isoDate),
+        );
         detailSourceId = 'live-' + comp.liveId;
       } else {
         Logger.log(
@@ -662,15 +678,33 @@ function athleMergeCompetitionsIntoIndex(index, competitions, isoDate) {
     var comp = competitions[j];
     var id = String(comp.key || athleCompetitionKey(comp));
     if (!id) continue;
-    var current =
-      byId[id] ||
-      (comp.resultsId && byId[String(comp.resultsId)]) ||
-      (comp.ficheId && byFiche[String(comp.ficheId)]) ||
-      null;
+    // Clé exacte d’abord. Ne pas fusionner via ficheId seul si journées distinctes.
+    var current = byId[id] || null;
+    if (!current && comp.dayIndex === 1 && comp.ficheId) {
+      // Migration : ancienne entrée unique → journée 1.
+      var legacy = byFiche[String(comp.ficheId)];
+      if (legacy && !legacy.dayIndex) current = legacy;
+    }
+    if (
+      !current &&
+      !comp.dayIndex &&
+      comp.resultsId &&
+      String(comp.resultsId).indexOf('fiche:') !== 0
+    ) {
+      current = byId[String(comp.resultsId)] || null;
+    }
+    if (!current && !comp.dayIndex && comp.ficheId) {
+      current = byFiche[String(comp.ficheId)] || null;
+    }
     if (current) {
       if (!current.dates) current.dates = current.date ? [current.date] : [];
       if (current.dates.indexOf(isoDate) === -1) current.dates.push(isoDate);
-      if (!current.key) current.key = id;
+      current.date = isoDate;
+      current.key = id;
+      if (comp.dayIndex) current.dayIndex = comp.dayIndex;
+      if (comp.dayCount) current.dayCount = comp.dayCount;
+      if (comp.liveDate) current.liveDate = comp.liveDate;
+      if (comp.calendarLabel) current.calendarLabel = comp.calendarLabel;
       if (comp.resultsId && String(comp.resultsId).indexOf('fiche:') !== 0) {
         current.resultsId = comp.resultsId;
       } else if (!current.resultsId && comp.resultsId) {
@@ -689,6 +723,7 @@ function athleMergeCompetitionsIntoIndex(index, competitions, isoDate) {
       if (comp.liveUrl) current.liveUrl = comp.liveUrl;
       if (comp.liveId) current.liveId = comp.liveId;
       if (comp.notes) current.notes = comp.notes;
+      byId[id] = current;
       continue;
     }
 
@@ -698,6 +733,9 @@ function athleMergeCompetitionsIntoIndex(index, competitions, isoDate) {
       ficheId: comp.ficheId,
       hasResults: Boolean(comp.hasResults),
       upcoming: Boolean(comp.upcoming),
+      dayIndex: comp.dayIndex || null,
+      dayCount: comp.dayCount || null,
+      liveDate: comp.liveDate || null,
       date: isoDate,
       dates: [isoDate],
       calendarDateLabel: comp.calendarDateLabel,
