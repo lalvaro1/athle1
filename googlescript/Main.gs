@@ -614,7 +614,7 @@ function runAthleSyncForDate(isoDate, sharedIndex) {
   return {
     date: isoDate,
     count: listPayload.count || 0,
-    added: merge.added,
+    added: mergeAdded,
     errors: errors,
     indexCount: index.count,
     objectKey: r2ObjectKey(COMPETITIONS_INDEX_FILE),
