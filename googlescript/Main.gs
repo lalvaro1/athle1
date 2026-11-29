@@ -180,8 +180,20 @@ function runAthleSyncForTodayAndTomorrow() {
 
   var index = athleLoadCompetitionsIndex();
   Logger.log('Sync horaire J + J+1 — %s puis %s', today, tomorrow);
-  var todayResult = runAthleSyncForDate(today, index);
-  var tomorrowResult = runAthleSyncForDate(tomorrow, index);
+  var todayResult = null;
+  var tomorrowResult = null;
+  try {
+    todayResult = runAthleSyncForDate(today, index);
+  } catch (todayErr) {
+    Logger.log('Sync %s en erreur : %s', today, todayErr.message || todayErr);
+    todayResult = { date: today, error: String(todayErr.message || todayErr) };
+  }
+  try {
+    tomorrowResult = runAthleSyncForDate(tomorrow, index);
+  } catch (tomErr) {
+    Logger.log('Sync %s en erreur : %s', tomorrow, tomErr.message || tomErr);
+    tomorrowResult = { date: tomorrow, error: String(tomErr.message || tomErr) };
+  }
   athleSaveCompetitionsIndex(index);
 
   return {
@@ -189,6 +201,55 @@ function runAthleSyncForTodayAndTomorrow() {
     tomorrow: tomorrowResult,
     indexCount: index.count,
     objectKey: r2ObjectKey(COMPETITIONS_INDEX_FILE),
+  };
+}
+
+/**
+ * Repli si le calendrier athle.fr est down : reprend les comps déjà indexées pour la date.
+ */
+function athleListPayloadFromIndex(index, isoDate) {
+  var competitions = [];
+  for (var i = 0; i < (index.competitions || []).length; i++) {
+    var entry = index.competitions[i];
+    if (!entry) continue;
+    var dates = entry.dates || (entry.date ? [entry.date] : []);
+    if (dates.indexOf(isoDate) === -1 && entry.date !== isoDate) continue;
+    var resultsId =
+      entry.resultsId && String(entry.resultsId).indexOf('fiche:') !== 0
+        ? entry.resultsId
+        : null;
+    competitions.push({
+      key: entry.key || athleCompetitionKey(entry),
+      resultsId: resultsId,
+      ficheId: entry.ficheId || null,
+      hasResults: Boolean(entry.hasResults && resultsId),
+      upcoming: Boolean(entry.upcoming || !resultsId),
+      eventDate: isoDate,
+      dayIndex: entry.dayIndex || null,
+      dayCount: entry.dayCount || null,
+      liveDate: entry.liveDate || athleIsoToLiveDate(isoDate),
+      calendarDateLabel: entry.calendarDateLabel || null,
+      calendarLabel: entry.calendarLabel || entry.resultsTitle || null,
+      place: entry.place || null,
+      department: entry.department || null,
+      ligue: entry.ligue || null,
+      type: entry.type || null,
+      level: entry.level || null,
+      resultsTitle: entry.resultsTitle || null,
+      club: entry.club || null,
+      ficheUrl: entry.ficheUrl || null,
+      scheduleUrl: entry.scheduleUrl || null,
+      liveUrl: entry.liveUrl || null,
+      liveId: entry.liveId || null,
+      notes: entry.notes || null,
+    });
+  }
+  return {
+    fetchedAt: new Date().toISOString(),
+    date: isoDate,
+    calendarUnavailable: true,
+    count: competitions.length,
+    competitions: competitions,
   };
 }
 
@@ -471,6 +532,14 @@ function runAthleSyncForDate(isoDate, sharedIndex) {
   Logger.log('Sync athle → R2 — date %s, club %s', isoDate, clubName);
 
   var listPayload = athleGetCompetitionsForDate(isoDate, clubName, youth);
+  if (listPayload.calendarUnavailable) {
+    listPayload = athleListPayloadFromIndex(index, isoDate);
+    Logger.log(
+      'Calendrier KO pour %s — repli sur %s entrée(s) déjà indexée(s)',
+      isoDate,
+      listPayload.count || 0,
+    );
+  }
   // Multi-jours : chaque entrée peut cibler un eventDate différent (j1/j2).
   var mergeAdded = 0;
   for (var mi = 0; mi < (listPayload.competitions || []).length; mi++) {

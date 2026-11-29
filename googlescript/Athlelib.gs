@@ -48,6 +48,42 @@ function athleFetchHtmlSoft(url) {
   return text;
 }
 
+/**
+ * Fetch avec retries (calendrier athle.fr renvoie parfois HTTP 500).
+ * @return {string|null}
+ */
+function athleFetchHtmlRetry(url, maxAttempts) {
+  maxAttempts = maxAttempts || 3;
+  for (var attempt = 1; attempt <= maxAttempts; attempt++) {
+    var response = UrlFetchApp.fetch(url, {
+      muteHttpExceptions: true,
+      headers: {
+        'User-Agent': ATHLE_UA,
+        Accept: 'text/html,application/xhtml+xml',
+        'Accept-Language': 'fr-FR,fr;q=0.9',
+      },
+    });
+    var code = response.getResponseCode();
+    var text = response.getContentText('UTF-8');
+    var looksError =
+      !text ||
+      text.length < 800 ||
+      /Erreur d['’]ex[ée]cution/i.test(text) ||
+      (text.length < 2000 && /erreur du serveur/i.test(text));
+    if (code < 400 && !looksError) return text;
+    Logger.log(
+      '  fetch tentative %s/%s → HTTP %s (%s octets) — %s',
+      attempt,
+      maxAttempts,
+      code,
+      text ? text.length : 0,
+      url,
+    );
+    if (attempt < maxAttempts) Utilities.sleep(1500 * attempt);
+  }
+  return null;
+}
+
 function athleStripHtml(s) {
   return String(s)
     .replace(/<br\s*\/?>/gi, ' ')
@@ -885,7 +921,23 @@ function athleGetCompetitionsForDate(isoDate, clubName, youthCategories) {
   var parts = isoDate.split('-');
   var day = new Date(Number(parts[0]), Number(parts[1]) - 1, Number(parts[2]));
   var url = athleBuildCalendarUrl(day);
-  var html = athleFetchHtml(url);
+  var html = athleFetchHtmlRetry(url, 3);
+  if (!html) {
+    Logger.log('Calendrier athle.fr indisponible pour %s', isoDate);
+    return {
+      fetchedAt: new Date().toISOString(),
+      date: isoDate,
+      clubQuery: clubName,
+      youthCategories: youthCategories,
+      calendarUnavailable: true,
+      calendarCompetitions: 0,
+      withResultsBeforeYouthFilter: 0,
+      checkedWithResults: 0,
+      upcomingWithoutResults: 0,
+      count: 0,
+      competitions: [],
+    };
+  }
   var all = athleParseCalendarListHtml(html);
   var refYear = day.getFullYear();
   var onDay = all.filter(function (row) {
